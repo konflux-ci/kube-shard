@@ -1,0 +1,13 @@
+_output/
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+.worktrees/
+.superpowers/
+bin/
+
+# Binaries
+operator/webhook-server
+tools/generate-from-pipeline/generate-from-pipeline
