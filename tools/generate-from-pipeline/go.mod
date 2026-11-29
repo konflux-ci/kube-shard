@@ -6,8 +6,8 @@ require (
 	github.com/google/go-containerregistry v0.21.7
 	github.com/onsi/gomega v1.42.1
 	github.com/tektoncd/pipeline v1.14.1
-	k8s.io/api v0.35.6
-	k8s.io/apimachinery v0.36.2
+	k8s.io/api v0.37.3
+	k8s.io/apimachinery v0.37.3
 	sigs.k8s.io/yaml v1.6.0
 )
 
