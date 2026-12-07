@@ -1,11 +1,106 @@
+# Fork PRs do not run E2E automatically. A maintainer comments `/allow <commit-sha>`
+# (see pr-comment-commands.yaml), which sends a repository_dispatch of type "e2e".
+# This workflow then checks out that exact SHA and publishes a status check on the PR.
+# Same-repo PRs run on pull_request with no extra approval.
+
 name: E2E Tests
 
 on:
   pull_request:
+  repository_dispatch:
+    types: [e2e]
 
 jobs:
+  # Inline gate, before checkout, so a fork cannot swap in a script that skips this check.
+  check-prerequisites:
+    name: Check E2E authorization
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    outputs:
+      run_e2e: ${{ steps.e2e-gate.outputs.run_e2e }}
+      ref: ${{ steps.set-ref.outputs.ref }}
+      check_run_id: ${{ steps.create-check.outputs.check_run_id }}
+    steps:
+      - name: Check E2E authorization
+        id: e2e-gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          head_repo="$(jq -r '.pull_request.head.repo.full_name // ""' "${GITHUB_EVENT_PATH}")"
+          if [[ "${EVENT_NAME}" == "pull_request" && "${head_repo}" != "${REPOSITORY}" ]]; then
+            head_sha="$(jq -r '.pull_request.head.sha // ""' "${GITHUB_EVENT_PATH}")"
+            echo "run_e2e=false" >>"${GITHUB_OUTPUT}"
+            echo "::warning title=Fork PR E2E authorization required::Comment /allow ${head_sha} to trigger tests."
+            {
+              echo "### Fork PR"
+              echo ""
+              echo "Tests are not run automatically from forks."
+              echo "**Action Required:** A maintainer must comment \`/allow ${head_sha}\` on this PR to trigger tests."
+            } >>"${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          echo "run_e2e=true" >>"${GITHUB_OUTPUT}"
+
+      - name: Set checkout ref
+        id: set-ref
+        if: steps.e2e-gate.outputs.run_e2e == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # pull_request keeps the default checkout (merge ref). Only an approved
+          # repository_dispatch pins the exact SHA the maintainer reviewed.
+          if [[ "${EVENT_NAME}" != "repository_dispatch" ]]; then
+            echo "ref=" >>"${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          ref="$(jq -r '.client_payload.head_sha // empty' "${GITHUB_EVENT_PATH}")"
+          if [[ ! "${ref}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::repository_dispatch payload head_sha must be a full 40-character commit SHA"
+            exit 1
+          fi
+          echo "ref=${ref}" >>"${GITHUB_OUTPUT}"
+          echo "Approved SHA: ${ref}"
+
+      # repository_dispatch runs are not attached to the PR. Create a check on the
+      # approved SHA, with the same name as the test job, so the result can gate the PR.
+      - name: Create check run (comment-triggered)
+        if: steps.e2e-gate.outputs.run_e2e == 'true' && github.event_name == 'repository_dispatch'
+        id: create-check
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9
+        env:
+          HEAD_SHA: ${{ steps.set-ref.outputs.ref }}
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const headSha = process.env.HEAD_SHA;
+            const detailsUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const { data: check } = await github.rest.checks.create({
+              owner,
+              repo,
+              name: 'Run on Ubuntu',
+              head_sha: headSha,
+              status: 'in_progress',
+              details_url: detailsUrl,
+              external_id: String(context.runId),
+              output: {
+                title: 'E2E tests running',
+                summary: `Running E2E tests for \`${headSha}\`.`,
+              },
+            });
+            core.setOutput('check_run_id', String(check.id));
+            core.info(`Created check run ${check.id} on ${headSha}`);
+
   test-e2e:
     name: Run on Ubuntu
+    needs: [check-prerequisites]
+    if: needs.check-prerequisites.outputs.run_e2e == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -15,7 +110,14 @@ jobs:
       ARTIFACT_DIR: ${{ github.workspace }}/artifacts
     steps:
       - name: Clone the code
+        if: github.event_name != 'repository_dispatch'
         uses: actions/checkout@v4
+
+      - name: Clone the approved commit
+        if: github.event_name == 'repository_dispatch'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-prerequisites.outputs.ref }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -74,3 +176,46 @@ jobs:
           name: e2e-logs
           path: artifacts/
           if-no-files-found: ignore
+
+  # Publish the check created for /allow. pull_request runs already get a check from Actions.
+  report-e2e-status:
+    name: Report E2E status
+    needs: [check-prerequisites, test-e2e]
+    if: >-
+      always() &&
+      github.event_name == 'repository_dispatch' &&
+      needs.check-prerequisites.result == 'success' &&
+      needs.check-prerequisites.outputs.check_run_id != ''
+    runs-on: ubuntu-latest
+    permissions:
+      checks: write
+    steps:
+      - name: Update check run
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9
+        env:
+          CHECK_RUN_ID: ${{ needs.check-prerequisites.outputs.check_run_id }}
+          TEST_RESULT: ${{ needs.test-e2e.result }}
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const checkRunId = parseInt(process.env.CHECK_RUN_ID, 10);
+            const testResult = process.env.TEST_RESULT;
+            let conclusion = 'failure';
+            if (testResult === 'success') conclusion = 'success';
+            else if (testResult === 'cancelled') conclusion = 'cancelled';
+
+            const title = conclusion === 'success' ? 'E2E tests passed' : conclusion === 'cancelled' ? 'E2E tests cancelled' : 'E2E tests failed';
+            await github.rest.checks.update({
+              owner,
+              repo,
+              check_run_id: checkRunId,
+              status: 'completed',
+              conclusion,
+              details_url: `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${context.runId}`,
+              output: {
+                title,
+                summary: `E2E result: ${testResult}.`,
+              },
+            });
+            core.info(`Updated check run ${checkRunId} to ${conclusion} (test job: ${testResult})`);
