@@ -222,3 +222,30 @@ func TestBuildPostgreSQLStatefulSet_TLSVolume(t *testing.T) {
 		"-c", "ssl_ca_file="+postgresqlTLSMountPath+"/ca.crt",
 	))
 }
+
+// TestBuildPostgreSQLStatefulSet_PriorityClassName_Default verifies that BuildPostgreSQLStatefulSet
+// assigns the default system-cluster-critical PriorityClass when none is specified.
+func TestBuildPostgreSQLStatefulSet_PriorityClassName_Default(t *testing.T) {
+	g := NewGomegaWithT(t)
+	shard := newTestShard()
+	shard.Spec.Storage.Type = kubeshardv1alpha1.StorageTypeInClusterPostgreSQL
+
+	sts := BuildPostgreSQLStatefulSet(shard)
+	podSpec := sts.Spec.Template.Spec
+
+	g.Expect(podSpec.PriorityClassName).To(Equal("system-cluster-critical"))
+}
+
+// TestBuildPostgreSQLStatefulSet_PriorityClassName_Custom verifies that BuildPostgreSQLStatefulSet
+// preserves a custom PriorityClassName configured on the APIShard spec.
+func TestBuildPostgreSQLStatefulSet_PriorityClassName_Custom(t *testing.T) {
+	g := NewGomegaWithT(t)
+	shard := newTestShard()
+	shard.Spec.Storage.Type = kubeshardv1alpha1.StorageTypeInClusterPostgreSQL
+	shard.Spec.PriorityClassName = "custom-priority"
+
+	sts := BuildPostgreSQLStatefulSet(shard)
+	podSpec := sts.Spec.Template.Spec
+
+	g.Expect(podSpec.PriorityClassName).To(Equal("custom-priority"))
+}

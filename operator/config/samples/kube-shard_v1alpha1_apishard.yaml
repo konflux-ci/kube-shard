@@ -6,4 +6,7 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: apishard-sample
 spec:
-  # TODO(user): Add fields here
+  # PriorityClass assigned to secondary kube-apiserver, Kine, and in-cluster
+  # PostgreSQL pods (defaults to system-cluster-critical when omitted).
+  # The optional PostgreSQL metrics collector retains its normal priority.
+  priorityClassName: system-cluster-critical

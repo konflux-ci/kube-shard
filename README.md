@@ -126,6 +126,7 @@ spec:
     labelSelector:
       matchLabels:
         konflux.dev/type: tenant
+  priorityClassName: system-cluster-critical
   secondary:
     replicas: 1
     image: registry.k8s.io/kube-apiserver:v1.36.2
@@ -152,6 +153,7 @@ spec:
     labelSelector:
       matchLabels:
         konflux.dev/type: tenant
+  priorityClassName: system-cluster-critical
   secondary:
     replicas: 1
   kine:
@@ -204,6 +206,7 @@ The operator defines three CRDs:
 | `kine.replicas` | Replica count for Kine |
 | `kine.image` | Container image for Kine |
 | `kine.resources` | CPU/memory requests and limits for the Kine container |
+| `priorityClassName` | PriorityClass assigned to the secondary `kube-apiserver`, Kine, and in-cluster PostgreSQL pods (the optional metrics collector keeps normal scheduling priority). Defaults to `system-cluster-critical`. Must exist on the cluster and must not exceed priority `2000000000`. Existing Kine (SQLite) and in-cluster PostgreSQL workloads backed by pod-local (`emptyDir`) storage retain their live PriorityClass during upgrades to avoid destructive Pod replacement and data loss |
 
 
 ## Resource Sizing and Kine Compaction
