@@ -4,6 +4,9 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
 
@@ -109,6 +112,8 @@ func TestBuildKineAffinity_MultiReplica(t *testing.T) {
 	g.Expect(affinity.PodAffinity).To(BeNil())
 }
 
+// TestPriorityClassName_DefaultWhenEmpty verifies that PriorityClassName falls back
+// to DefaultPriorityClassName when the APIShard spec field is empty.
 func TestPriorityClassName_DefaultWhenEmpty(t *testing.T) {
 	g := NewGomegaWithT(t)
 	shard := newTestShard()
@@ -117,10 +122,53 @@ func TestPriorityClassName_DefaultWhenEmpty(t *testing.T) {
 	g.Expect(PriorityClassName(shard)).To(Equal(DefaultPriorityClassName))
 }
 
+// TestPriorityClassName_Custom verifies that PriorityClassName returns the
+// custom PriorityClass configured on the APIShard spec.
 func TestPriorityClassName_Custom(t *testing.T) {
 	g := NewGomegaWithT(t)
 	shard := newTestShard()
 	shard.Spec.PriorityClassName = "high-priority"
 
 	g.Expect(PriorityClassName(shard)).To(Equal("high-priority"))
+}
+
+// TestValidatePriorityClass verifies that ValidatePriorityClass permits classes
+// up to MaxAllowedPriorityValue and rejects classes exceeding the ceiling.
+func TestValidatePriorityClass(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	g.Expect(ValidatePriorityClass(&schedulingv1.PriorityClass{
+		ObjectMeta: metav1.ObjectMeta{Name: DefaultPriorityClassName},
+		Value:      MaxAllowedPriorityValue,
+	})).To(Succeed())
+
+	g.Expect(ValidatePriorityClass(&schedulingv1.PriorityClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "custom-low"},
+		Value:      1000,
+	})).To(Succeed())
+
+	err := ValidatePriorityClass(&schedulingv1.PriorityClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "system-node-critical"},
+		Value:      2000001000,
+	})
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("system-node-critical"))
+	g.Expect(err.Error()).To(ContainSubstring("exceeds"))
+}
+
+// TestHasPodLocalDataVolume verifies detection of emptyDir volumes named "data".
+func TestHasPodLocalDataVolume(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	g.Expect(HasPodLocalDataVolume(corev1.PodSpec{
+		Volumes: []corev1.Volume{
+			{Name: dataVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		},
+	})).To(BeTrue())
+
+	g.Expect(HasPodLocalDataVolume(corev1.PodSpec{
+		Volumes: []corev1.Volume{
+			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		},
+	})).To(BeFalse())
 }

@@ -223,6 +223,8 @@ func TestBuildPostgreSQLStatefulSet_TLSVolume(t *testing.T) {
 	))
 }
 
+// TestBuildPostgreSQLStatefulSet_PriorityClassName_Default verifies that BuildPostgreSQLStatefulSet
+// assigns the default system-cluster-critical PriorityClass when none is specified.
 func TestBuildPostgreSQLStatefulSet_PriorityClassName_Default(t *testing.T) {
 	g := NewGomegaWithT(t)
 	shard := newTestShard()
@@ -234,6 +236,8 @@ func TestBuildPostgreSQLStatefulSet_PriorityClassName_Default(t *testing.T) {
 	g.Expect(podSpec.PriorityClassName).To(Equal("system-cluster-critical"))
 }
 
+// TestBuildPostgreSQLStatefulSet_PriorityClassName_Custom verifies that BuildPostgreSQLStatefulSet
+// preserves a custom PriorityClassName configured on the APIShard spec.
 func TestBuildPostgreSQLStatefulSet_PriorityClassName_Custom(t *testing.T) {
 	g := NewGomegaWithT(t)
 	shard := newTestShard()

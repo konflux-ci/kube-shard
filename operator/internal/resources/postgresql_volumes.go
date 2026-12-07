@@ -115,6 +115,24 @@ func describeStorageClassName(sc *string) string {
 	return *sc
 }
 
+// IsStatefulSetPodLocalStorage reports whether a live PostgreSQL StatefulSet
+// uses pod-local (emptyDir) storage rather than a persistent volume claim.
+// It inspects the live StatefulSet's VolumeClaimTemplates, pod Volumes, and
+// container VolumeMounts rather than relying on the desired APIShard spec.
+func IsStatefulSetPodLocalStorage(sts *appsv1.StatefulSet) bool {
+	if sts == nil {
+		return false
+	}
+	vctNames := volumeClaimTemplateNames(sts.Spec.VolumeClaimTemplates)
+	if vctNames.Has(dataVolumeName) {
+		return false
+	}
+	if HasPodLocalDataVolume(sts.Spec.Template.Spec) {
+		return true
+	}
+	return len(sts.Spec.VolumeClaimTemplates) == 0
+}
+
 // volumeClaimTemplateNames returns the set of VolumeClaimTemplate names.
 func volumeClaimTemplateNames(vcts []corev1.PersistentVolumeClaim) sets.Set[string] {
 	names := sets.New[string]()

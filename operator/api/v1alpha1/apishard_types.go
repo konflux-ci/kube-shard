@@ -254,8 +254,14 @@ type APIShardSpec struct {
 	Kine            KineSpec            `json:"kine,omitempty"`
 
 	// PriorityClassName specifies the PriorityClass to be assigned to the PodSpec
-	// of all managed workloads (secondary kube-apiserver, Kine, and in-cluster PostgreSQL).
+	// of the secondary kube-apiserver, Kine, and in-cluster PostgreSQL workloads.
+	// The optional PostgreSQL metrics collector retains its normal scheduling priority.
 	// When omitted or empty, defaults to "system-cluster-critical".
+	// The referenced PriorityClass must exist on the cluster and must not exceed
+	// the priority of "system-cluster-critical" (2000000000).
+	// Existing Kine (SQLite) and in-cluster PostgreSQL workloads backed by pod-local
+	// (emptyDir) storage retain their live PriorityClass during upgrades to avoid
+	// destructive Pod replacement and data loss.
 	// +optional
 	// +kubebuilder:default="system-cluster-critical"
 	PriorityClassName string `json:"priorityClassName,omitempty"`

@@ -143,6 +143,8 @@ func TestBuildSecondaryDeployment_SchedulingFields(t *testing.T) {
 	g.Expect(podSpec.Tolerations[0].Key).To(Equal("node-role.kubernetes.io/infra"))
 }
 
+// TestBuildSecondaryDeployment_PriorityClassName_Default verifies that BuildSecondaryDeployment
+// assigns the default system-cluster-critical PriorityClass when none is specified.
 func TestBuildSecondaryDeployment_PriorityClassName_Default(t *testing.T) {
 	g := NewGomegaWithT(t)
 	shard := newTestShard()
@@ -153,6 +155,8 @@ func TestBuildSecondaryDeployment_PriorityClassName_Default(t *testing.T) {
 	g.Expect(podSpec.PriorityClassName).To(Equal("system-cluster-critical"))
 }
 
+// TestBuildSecondaryDeployment_PriorityClassName_Custom verifies that BuildSecondaryDeployment
+// preserves a custom PriorityClassName configured on the APIShard spec.
 func TestBuildSecondaryDeployment_PriorityClassName_Custom(t *testing.T) {
 	g := NewGomegaWithT(t)
 	shard := newTestShard()

@@ -155,3 +155,16 @@ func hasEmptyDirVolume(vols []corev1.Volume, name string) bool {
 	}
 	return false
 }
+
+// TestIsStatefulSetPodLocalStorage verifies that IsStatefulSetPodLocalStorage
+// detects pod-local emptyDir storage vs durable VolumeClaimTemplates from the
+// live StatefulSet.
+func TestIsStatefulSetPodLocalStorage(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	persistentSts := BuildPostgreSQLStatefulSet(persistentShard("10Gi"))
+	g.Expect(IsStatefulSetPodLocalStorage(persistentSts)).To(BeFalse())
+
+	emptyDirSts := BuildPostgreSQLStatefulSet(emptyDirShard())
+	g.Expect(IsStatefulSetPodLocalStorage(emptyDirSts)).To(BeTrue())
+}

@@ -29,6 +29,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -118,6 +119,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups=kube-shard.konflux-ci.dev,resources=webhooksyncs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
@@ -202,6 +204,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		Component:         "apishard",
 		FieldManager:      fieldManager,
 	})
+
+	// Validate PriorityClass before modifying any workload templates.
+	if err := r.validatePriorityClass(ctx, &shard); err != nil {
+		logger.Error(err, "Invalid PriorityClass configuration")
+		return r.setErrorAndRequeue(ctx, &shard, err)
+	}
 
 	// Reconcile storage backend and Kine
 	if err := r.reconcileStorage(ctx, tc, &shard); err != nil {
@@ -360,6 +368,9 @@ func (r *Reconciler) reconcileKine(ctx context.Context, tc *tracking.Client, sha
 		// UID would be rejected by MustRunAsRange).
 		deployment.Spec.Template.Spec.SecurityContext.RunAsUser = ptr.To(int64(65534))
 	}
+	if err := r.preserveKinePodLocalPriorityClass(ctx, deployment); err != nil {
+		return fmt.Errorf("preserving kine priority class: %w", err)
+	}
 	if err := tc.ApplyOwned(ctx, deployment); err != nil {
 		return fmt.Errorf("kine deployment: %w", err)
 	}
@@ -388,6 +399,41 @@ func (r *Reconciler) reconcileKine(ctx context.Context, tc *tracking.Client, sha
 		return fmt.Errorf("kine service: %w", err)
 	}
 
+	return nil
+}
+
+// validatePriorityClass verifies that the effective PriorityClass exists on the
+// primary cluster and does not exceed MaxAllowedPriorityValue.
+func (r *Reconciler) validatePriorityClass(ctx context.Context, shard *kubeshardv1alpha1.APIShard) error {
+	pcName := resources.PriorityClassName(shard)
+	pc := &schedulingv1.PriorityClass{}
+	if err := r.Get(ctx, types.NamespacedName{Name: pcName}, pc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("priorityClass %q not found: %w", pcName, err)
+		}
+		return fmt.Errorf("fetching priorityClass %q: %w", pcName, err)
+	}
+	return resources.ValidatePriorityClass(pc)
+}
+
+// preserveKinePodLocalPriorityClass preserves the live Deployment's
+// PriorityClassName when the existing Kine Deployment uses pod-local (emptyDir)
+// storage, preventing destructive Pod replacement and SQLite data loss on upgrade.
+func (r *Reconciler) preserveKinePodLocalPriorityClass(ctx context.Context, desired *appsv1.Deployment) error {
+	existing := &appsv1.Deployment{}
+	err := r.Get(ctx, types.NamespacedName{
+		Name:      desired.Name,
+		Namespace: desired.Namespace,
+	}, existing)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("fetching existing kine deployment: %w", err)
+	}
+	if resources.HasPodLocalDataVolume(existing.Spec.Template.Spec) {
+		desired.Spec.Template.Spec.PriorityClassName = existing.Spec.Template.Spec.PriorityClassName
+	}
 	return nil
 }
 
@@ -517,6 +563,9 @@ func (r *Reconciler) preservePostgreSQLVolumeClaimTemplates(
 
 	requestedVCTs := desired.Spec.VolumeClaimTemplates
 	resources.AlignPostgreSQLVolumeClaims(desired, existing)
+	if resources.IsStatefulSetPodLocalStorage(existing) {
+		desired.Spec.Template.Spec.PriorityClassName = existing.Spec.Template.Spec.PriorityClassName
+	}
 
 	if resources.VolumeClaimTemplatesMatch(requestedVCTs, existing.Spec.VolumeClaimTemplates) {
 		meta.SetStatusCondition(&shard.Status.Conditions, metav1.Condition{
@@ -1788,6 +1837,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 			connectionSecretMapper(mgr.GetClient()),
+		)).
+		Watches(&schedulingv1.PriorityClass{}, handler.EnqueueRequestsFromMapFunc(
+			priorityClassMapper(mgr.GetClient()),
 		))
 
 	if r.ServiceMonitorAvailable {
@@ -1840,6 +1892,28 @@ func connectionSecretMapper(c client.Client) handler.MapFunc {
 			}
 			if shard.Spec.TargetNamespace == obj.GetNamespace() &&
 				shard.Spec.Storage.ConnectionSecretRef.Name == obj.GetName() {
+				requests = append(requests, reconcile.Request{
+					NamespacedName: types.NamespacedName{Name: shard.Name},
+				})
+			}
+		}
+		return requests
+	}
+}
+
+// priorityClassMapper returns a MapFunc that triggers reconciliation of APIShards
+// whose effective PriorityClassName matches the changed PriorityClass, so that
+// shards blocked on a missing PriorityClass recover when it is created.
+func priorityClassMapper(c client.Client) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		var shards kubeshardv1alpha1.APIShardList
+		if err := c.List(ctx, &shards); err != nil {
+			return nil
+		}
+		var requests []reconcile.Request
+		for i := range shards.Items {
+			shard := &shards.Items[i]
+			if resources.PriorityClassName(shard) == obj.GetName() {
 				requests = append(requests, reconcile.Request{
 					NamespacedName: types.NamespacedName{Name: shard.Name},
 				})

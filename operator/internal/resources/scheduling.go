@@ -1,7 +1,10 @@
 package resources
 
 import (
+	"fmt"
+
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kubeshardv1alpha1 "github.com/konflux-ci/kube-shard/operator/api/v1alpha1"
@@ -29,6 +32,12 @@ const (
 	// to prevent them from being preempted under resource pressure.
 	DefaultPriorityClassName = kubeshardv1alpha1.DefaultPriorityClassName
 
+	// MaxAllowedPriorityValue is the maximum PriorityClass numeric value an
+	// APIShard may select, matching Kubernetes' built-in system-cluster-critical
+	// priority (2000000000). This prevents APIShard editors from escalating to
+	// higher-priority system classes such as system-node-critical (2000001000).
+	MaxAllowedPriorityValue int32 = 2000000000
+
 	// LabelOTelConfig is used by the hashedconfigmap utility to track OTel Collector ConfigMaps.
 	LabelOTelConfig = "kube-shard.konflux-ci.dev/otel-config"
 )
@@ -41,6 +50,32 @@ func PriorityClassName(shard *kubeshardv1alpha1.APIShard) string {
 		return shard.Spec.PriorityClassName
 	}
 	return DefaultPriorityClassName
+}
+
+// ValidatePriorityClass verifies that the resolved PriorityClass does not
+// exceed MaxAllowedPriorityValue.
+func ValidatePriorityClass(pc *schedulingv1.PriorityClass) error {
+	if pc == nil {
+		return fmt.Errorf("priorityClass must not be nil")
+	}
+	if pc.Value > MaxAllowedPriorityValue {
+		return fmt.Errorf(
+			"priorityClass %q has priority %d, which exceeds the maximum allowed priority %d (%s)",
+			pc.Name, pc.Value, MaxAllowedPriorityValue, DefaultPriorityClassName,
+		)
+	}
+	return nil
+}
+
+// HasPodLocalDataVolume reports whether the given PodSpec uses a pod-local
+// emptyDir volume for its "data" volume.
+func HasPodLocalDataVolume(podSpec corev1.PodSpec) bool {
+	for i := range podSpec.Volumes {
+		if podSpec.Volumes[i].Name == dataVolumeName && podSpec.Volumes[i].EmptyDir != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // isColocateEnabled returns true if component colocation is enabled for the shard.
